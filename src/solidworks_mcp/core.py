@@ -15,6 +15,7 @@ Ninguna funcion de este modulo escribe en stdout (lo usa el transporte MCP).
 import math
 import os
 import re
+import time
 
 import pythoncom
 import win32com.client as w
@@ -140,6 +141,78 @@ class api_command:
         return False
 
 
+def settle(segundos=1.0):
+    """Espera fija bombeando mensajes COM de este hilo (respaldo de wait_ready)."""
+    fin = time.time() + float(segundos)
+    while time.time() < fin:
+        pythoncom.PumpWaitingMessages()
+        time.sleep(0.05)
+
+
+def wait_ready(timeout=15.0, rapidas=3, umbral_ms=25.0, minimo=0.15):
+    """Espera a que la INTERFAZ de SOLIDWORKS este ociosa: el indicador de
+    "listo" que la API no da por enlace tardio.
+
+    Por que: SOLIDWORKS 2026 SP4 se cae si se entra en un croquis mientras el
+    CommandManager aun coloca las pestanas de un documento recien creado. El
+    diario (swxJRNL.swj) muestra NewDocument -> maximizar -> InsertSketch y la
+    caida en swCMBar::SetAnalysisPreparationTabVisibility / GetTotalTabWidth ->
+    uiStatusBar_c::OnChangeScaleStd -> uiModelDoc_c::conditionalBlockCmd,
+    todo dentro de SendMessage (27-11-2026, sin complementos de terceros).
+
+    Como: la ventana principal (IFrame.GetHWndx64) recibe WM_NULL con
+    SendMessageTimeout; solo contesta cuando su hilo de interfaz ha atendido
+    lo que tenia delante. Se considera lista cuando contesta `rapidas` veces
+    seguidas en menos de `umbral_ms`, separadas 50 ms (deja correr el
+    procesado ocioso de MFC entre una y otra). Antes se exige
+    StartupProcessCompleted. El evento DSldWorksEvents.OnIdleNotify seria lo
+    canonico, pero necesita enlace anticipado (makepy), que aqui no funciona.
+
+    Devuelve {"ms": total, "intentos": n, "listo": bool}."""
+    import ctypes
+    from ctypes import wintypes
+    app = sw_app()
+    t0 = time.time()
+    fin = t0 + float(timeout)
+    while not soft(app, "StartupProcessCompleted") and time.time() < fin:
+        settle(0.2)
+    frame = soft(app, "Frame")
+    hwnd = int(soft(frame, "GetHWndx64") or 0) if frame is not None else 0
+    if not hwnd:                       # sin ventana: solo una espera corta
+        settle(max(minimo, 0.5))
+        return {"ms": round((time.time() - t0) * 1000), "intentos": 0, "listo": False}
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    SendMessageTimeoutW = user32.SendMessageTimeoutW
+    SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                    wintypes.LPARAM, wintypes.UINT, wintypes.UINT,
+                                    ctypes.POINTER(ctypes.c_size_t)]
+    SendMessageTimeoutW.restype = ctypes.c_ssize_t
+    WM_NULL, SMTO_ABORTIFHUNG = 0x0000, 0x0002
+    res = ctypes.c_size_t(0)
+    seguidas, intentos = 0, 0
+    settle(minimo)
+    while time.time() < fin:
+        intentos += 1
+        a = time.perf_counter()
+        ok = SendMessageTimeoutW(hwnd, WM_NULL, 0, 0, SMTO_ABORTIFHUNG,
+                                 int(max(1, (fin - time.time()) * 1000)), ctypes.byref(res))
+        dt = (time.perf_counter() - a) * 1000
+        seguidas = seguidas + 1 if (ok and dt < umbral_ms) else 0
+        if seguidas >= rapidas:
+            return {"ms": round((time.time() - t0) * 1000), "intentos": intentos, "listo": True}
+        settle(0.05)
+    return {"ms": round((time.time() - t0) * 1000), "intentos": intentos, "listo": False}
+
+
+def new_document(template, papel=0, ancho=0.0, alto=0.0, espera=2.0):
+    """NewDocument + espera a que la interfaz del documento nuevo se asiente
+    (ver settle). Devuelve el documento ACTIVO."""
+    app = sw_app()
+    app.NewDocument(template, papel, float(ancho), float(alto))
+    wait_ready(timeout=max(5.0, espera * 5))
+    return app.ActiveDoc
+
+
 def call_method(obj, name, *args):
     """Invoca un METODO COM forzando DISPATCH_METHOD.
 
@@ -247,6 +320,7 @@ def select_plane(doc, index=0):
 
 def begin_sketch(doc, plane=0):
     """Abre croquis en el plano indicado (0 = primero del arbol, XY)."""
+    wait_ready()                # interfaz ociosa antes de croquizar (SW 2026 SP4)
     name = select_plane(doc, plane)
     sm = doc.SketchManager
     sm.AddToDB = True           # coordenadas absolutas, sin relaciones automaticas

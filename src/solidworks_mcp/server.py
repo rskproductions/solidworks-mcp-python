@@ -455,13 +455,13 @@ def t_sw_new_part(a):
     c = _core()
     app = c.sw_app()
     tpl = app.GetUserPreferenceStringValue(8)
-    doc = app.NewDocument(tpl, 0, 0.0, 0.0)
+    doc = c.new_document(tpl)          # espera a que se asiente la interfaz (SW 2026 SP4)
     if doc is None:
         raise RuntimeError("NewDocument devolvio None. Plantilla usada: %r" % tpl)
     out = {"created": doc.GetTitle, "template": tpl}
     if a.get("mm", True):
         from . import features
-        features.units_mm(app.ActiveDoc)
+        features.units_mm(doc)
         out["unidades"] = "MMGS"
     return out
 

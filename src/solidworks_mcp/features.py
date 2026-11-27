@@ -66,8 +66,7 @@ def units_mm(doc):
 def new_part(mm_units=True):
     app = c.sw_app()
     tpl = app.GetUserPreferenceStringValue(const("swDefaultTemplatePart"))
-    app.NewDocument(tpl, 0, 0.0, 0.0)
-    doc = app.ActiveDoc
+    doc = c.new_document(tpl)            # espera a que se asiente la interfaz
     if mm_units:
         units_mm(doc)
     return doc
@@ -140,6 +139,7 @@ def sketch_on_plane(doc, plane, dibujar):
     else:
         doc.ClearSelection2(True)
         plane.Select2(False, 0)
+    c.wait_ready()              # interfaz ociosa antes de croquizar (SW 2026 SP4)
     sm = doc.SketchManager
     sm.AddToDB = True
     sm.InsertSketch(True)

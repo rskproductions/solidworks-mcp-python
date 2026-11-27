@@ -46,7 +46,7 @@ def main():
         return
 
     tpl = app.GetUserPreferenceStringValue(8)
-    doc = app.NewDocument(tpl, 0, 0.0, 0.0)
+    doc = c.new_document(tpl)          # espera a que se asiente la interfaz (SW 2026 SP4)
     if doc is None:
         raise SystemExit("NewDocument devolvio None. Plantilla: %r" % tpl)
 
