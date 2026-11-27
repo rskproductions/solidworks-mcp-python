@@ -55,7 +55,11 @@ Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`):
 Without `pip install`, point `PYTHONPATH` at the `src` folder instead:
 `"env": {"PYTHONPATH": "C:\\path\\to\\solidworks-mcp-python\\src"}`.
 
-Check it: `py -m solidworks_mcp --probe` lists the tools.
+Check it: `python -m solidworks_mcp --probe` lists the tools.
+
+Or let the installer write that entry for you (backs up the file, keeps your other
+servers, also finds the Microsoft Store location of the config):
+`C:\path\to\python.exe tools\configure_claude_desktop.py`
 
 ## Build the API index (once, locally)
 

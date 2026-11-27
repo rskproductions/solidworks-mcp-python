@@ -34,6 +34,10 @@ Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`):
 }
 ```
 
+O deja que lo escriba `tools\configure_claude_desktop.py`, ejecutado con el mismo Python
+(hace copia, respeta el resto de servidores y encuentra también la ruta de la versión de Store).
+Si no tienes el lanzador `py`, usa la ruta completa: `& "C:\ruta\python.exe" -m ...`.
+
 Sin `pip install`, añade `"env": {"PYTHONPATH": "C:\\ruta\\a\\solidworks-mcp-python\\src"}`.
 SOLIDWORKS tiene que estar abierto. `stdout` es del protocolo; los logs van a
 `stderr` y a `data/server.log`.
