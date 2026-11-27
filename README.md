@@ -17,6 +17,18 @@ writing it instead of guessing 20 positional parameters.
 > SOLIDWORKS 2026 (3DEXPERIENCE R2026x, Spanish UI) and Python 3.14 only.
 > Reports from other versions and languages are welcome (open an issue).
 
+> **Warning: SOLIDWORKS 2026 SP4 (rev 34.4, Design / 3DEXPERIENCE R2026x).** With
+> this release, after the November 2026 3DEXPERIENCE update, SOLIDWORKS **crashes
+> intermittently**, sometimes when the API enters a sketch and sometimes on its
+> own with no API call at all (fault in its embedded web component,
+> `SWCEFComWrapper`/`libcef`). It also **leaves processes in memory**: after a crash
+> there are windowless `sldworks.exe` processes and several copies of the *PLM
+> Collaborative Services Adapter*, and with them the crashes keep coming. Before
+> using the server, check Task Manager shows **a single `sldworks.exe`**; if there
+> are more, end them all (or reboot) and start SOLIDWORKS once. The server
+> mitigates what it can (`CommandInProgress`, closing sketches before features,
+> never launching SOLIDWORKS itself), but these crashes are SOLIDWORKS' own.
+
 ## Tools (22)
 
 | Group | Tools |

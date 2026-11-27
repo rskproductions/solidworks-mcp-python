@@ -10,6 +10,18 @@ tipadas son atajos encima. Un solo hilo → COM STA sin trucos.
 > Probado solo con SOLIDWORKS 2026 (3DEXPERIENCE R2026x, en español) y
 > Python 3.14. Se agradecen informes con otras versiones o idiomas (issues).
 
+> **Aviso: SOLIDWORKS 2026 SP4 (rev 34.4, Design / 3DEXPERIENCE R2026x).** En
+> esta versión, tras la actualización de 3DEXPERIENCE de noviembre de 2026,
+> SOLIDWORKS **se cae de forma intermitente**, a veces al entrar en un croquis por
+> API y a veces solo, sin ninguna llamada (fallo en su componente web,
+> `SWCEFComWrapper`/`libcef`). Además **deja procesos en memoria**: tras las
+> caídas quedan `sldworks.exe` sin ventana y varias copias del *PLM Collaborative
+> Services Adapter*, y con ellos las caídas se repiten. Antes de usar el servidor,
+> comprueba en el Administrador de tareas que hay **un solo `sldworks.exe`**;
+> si hay más, ciérralos todos (o reinicia Windows) y abre SOLIDWORKS una sola vez.
+> El servidor mitiga lo que puede (ver «SOLIDWORKS 2026 SP4» más abajo), pero no
+> evita estas caídas, que son de SOLIDWORKS.
+
 ## Instalación y arranque
 
 ```bat
