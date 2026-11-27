@@ -81,7 +81,8 @@ def sw_app(create=False):
     cacheado es un puntero COM muerto: cualquier acceso da "El servidor RPC no
     esta disponible" y el servidor MCP se quedaba inutil hasta reiniciarlo
     (visto el 23-09-2026). Se comprueba con una ida y vuelta barata y, si
-    falla, se vuelve a adjuntar; Dispatch arranca SOLIDWORKS si no esta abierto.
+    falla, se vuelve a adjuntar a la instancia abierta (GetActiveObject); no se
+    arranca SOLIDWORKS salvo create=True.
     """
     global _sw
     if _sw is not None:
@@ -90,9 +91,53 @@ def sw_app(create=False):
         except Exception:
             _sw = None
     if _sw is None:
-        _sw = w.Dispatch("SldWorks.Application")
-        _sw.Visible = True
+        if create:
+            _sw = w.Dispatch("SldWorks.Application")
+            _sw.Visible = True
+            return _sw
+        # Solo ADJUNTAR, nunca arrancar: SOLIDWORKS Design (3DEXPERIENCE) que
+        # arranca COM, sin pasar por la plataforma, se queda parado en "debe
+        # abrirse desde 3DEXPERIENCE platform" y bloquea todas las llamadas
+        # (visto el 27-11-2026 tras una caida: Dispatch lo relanzo solo).
+        try:
+            _sw = w.GetActiveObject("SldWorks.Application")
+        except Exception:
+            raise RuntimeError(
+                "SOLIDWORKS no esta abierto (o se acaba de cerrar). Abrelo tu, "
+                "desde 3DEXPERIENCE o su acceso directo, y repite la llamada. "
+                "El servidor no lo arranca: un SOLIDWORKS lanzado por COM se "
+                "queda bloqueado pidiendo la plataforma 3DEXPERIENCE.")
     return _sw
+
+
+class api_command:
+    """with api_command(): ... -> ISldWorks.CommandInProgress = True mientras
+    dura el bloque (y False al salir, pase lo que pase).
+
+    La ayuda lo recomienda para lotes de llamadas: SOLIDWORKS deja de
+    refrescar la interfaz en cada una. Aqui ademas evita una caida de
+    SOLIDWORKS 2026 SP4 (27-11-2026): al entrar en un croquis por API, el
+    CommandManager recalculaba sus pestanas (swCMBar::GetTotalTabWidth, con
+    las de SolidCAM 2025 cargadas) y el proceso moria. Anidable."""
+    _nivel = 0
+
+    def __enter__(self):
+        if api_command._nivel == 0:
+            try:
+                sw_app().CommandInProgress = True
+            except Exception:
+                pass
+        api_command._nivel += 1
+        return self
+
+    def __exit__(self, *exc):
+        api_command._nivel -= 1
+        if api_command._nivel == 0:
+            try:
+                sw_app().CommandInProgress = False
+            except Exception:
+                pass
+        return False
 
 
 def call_method(obj, name, *args):
@@ -205,14 +250,20 @@ def begin_sketch(doc, plane=0):
     name = select_plane(doc, plane)
     sm = doc.SketchManager
     sm.AddToDB = True           # coordenadas absolutas, sin relaciones automaticas
-    sm.DisplayWhenAdded = False
+    # NO DisplayWhenAdded = False: en SOLIDWORKS 2026 SP4 (34.4) un croquis
+    # con lineas creadas sin mostrar TUMBA el proceso al cerrarlo con
+    # InsertSketch (27-11-2026). Con la visualizacion activa funciona (las
+    # probetas P1 dibujan asi y nunca fallaron).
     sm.InsertSketch(True)
     return sm, name
 
 
 def end_sketch(sm):
+    # Solo AddToDB. NO tocar DisplayWhenAdded: en SOLIDWORKS 2026 SP4 (34.4)
+    # asignarlo con el croquis en edicion tumba el proceso (27-11-2026; el
+    # croquis se queda en "Editando" y salta el informe de errores). La ruta
+    # de fx.sketch_on_plane, que nunca lo toca, no falla.
     sm.AddToDB = False
-    sm.DisplayWhenAdded = True
 
 
 # --------------------------------------------------------------------------
@@ -302,8 +353,52 @@ def close_dangling_sketch(doc):
         pass
 
 
+def close_sketch_select(doc, sm):
+    """Sale del croquis en edicion y deja su feature seleccionada (marca 0).
+    Obligatorio antes de crear operaciones en SOLIDWORKS 34.4 (ver extrude)."""
+    end_sketch(sm)
+    if sm.ActiveSketch is not None:
+        sm.InsertSketch(True)
+    sk = doc.FeatureByPositionReverse(0)
+    doc.ClearSelection2(True)
+    sk.Select2(False, 0)
+    return sk
+
+
+def _delete_feature(doc, feat):
+    """Borra una feature (p.ej. el croquis de una operacion fallida)."""
+    try:
+        doc.ClearSelection2(True)
+        feat.Select2(False, 0)
+        doc.EditDelete()
+    except Exception:
+        pass
+    doc.ClearSelection2(True)
+
+
 def extrude(doc, profile, z0, z1, plane=0, cut=False, merge=True, name=None,
             through=False):
+    with api_command():
+        return _extrude(doc, profile, z0, z1, plane, cut, merge, name, through)
+
+
+def _cut(doc, dir_, t1, d1, t0, off):
+    return doc.FeatureManager.FeatureCut4(
+        True, False, bool(dir_),   # Sd, Flip, Dir
+        t1, 0,                     # T1 (0 ciega, 1 por todo), T2
+        d1, 0.0,                   # D1, D2
+        False, False, False, False,   # Dchk1/2, Ddir1/2
+        0.0, 0.0,                  # Dang1, Dang2
+        False, False,              # OffsetReverse1/2
+        False, False,              # TranslateSurface1/2
+        False,                     # NormalCut
+        True, True,                # UseFeatScope, UseAutoSelect
+        False, False, False,       # AssemblyFeatureScope, AutoSelectComponents, PropagateToParts
+        t0, off, False,            # T0, StartOffset, FlipStartOffset
+        False)                     # OptimizeGeometry
+
+
+def _extrude(doc, profile, z0, z1, plane, cut, merge, name, through):
     sm, plane_name = begin_sketch(doc, plane)
     try:
         draw_profile(sm, profile)
@@ -315,24 +410,28 @@ def extrude(doc, profile, z0, z1, plane=0, cut=False, merge=True, name=None,
     t1 = 1 if through else 0          # 1 = por todo
     d1 = 0.0 if through else d
 
+    # SOLIDWORKS 2026 SP4 (rev 34.4) se CAE (el proceso muere, "El servidor
+    # RPC no esta disponible") si FeatureExtrusion2/FeatureCut4 se llaman con
+    # el croquis aun en edicion; en 34.3 funcionaba. Visto el 27-11-2026.
+    # Por eso: restaurar AddToDB/DisplayWhenAdded, CERRAR el croquis y
+    # seleccionarlo antes de la operacion.
+    sketch_feat = close_sketch_select(doc, sm)
+
     if cut:
-        # COMPROBADO en SOLIDWORKS Connected R2026x (rev 34.3.0):
-        # FeatureCut4 interpreta Dir al reves que FeatureExtrusion2. Con el
-        # mismo valor que usa la extrusion el corte se va al aire y la llamada
-        # devuelve None sin lanzar excepcion. De ahi el "not rev".
-        f = doc.FeatureManager.FeatureCut4(
-            True, False, (not rev),    # Sd, Flip, Dir  <-- invertido a proposito
-            t1, 0,                     # T1 (0 ciega, 1 por todo), T2
-            d1, 0.0,                   # D1, D2
-            False, False, False, False,   # Dchk1/2, Ddir1/2
-            0.0, 0.0,                  # Dang1, Dang2
-            False, False,              # OffsetReverse1/2
-            False, False,              # TranslateSurface1/2
-            False,                     # NormalCut
-            True, True,                # UseFeatScope, UseAutoSelect
-            False, False, False,       # AssemblyFeatureScope, AutoSelectComponents, PropagateToParts
-            t0, off, False,            # T0, StartOffset, FlipStartOffset
-            False)                     # OptimizeGeometry
+        # Sentido del corte: en 34.3, con el croquis ABIERTO, FeatureCut4
+        # interpretaba Dir al reves que FeatureExtrusion2 (de ahi "not rev").
+        # En 34.4, con el croquis cerrado y seleccionado (obligatorio, ver
+        # arriba), un corte por todo hacia -normal salio vacio con ese valor
+        # (27-11-2026). Se prueba primero el de siempre y, si la operacion no
+        # encuentra material (None, sin excepcion), el contrario. El volumen
+        # de scripts/probetas.py confirma que el resultado es el correcto.
+        f = None
+        for dir_ in ((not rev), rev):
+            doc.ClearSelection2(True)
+            sketch_feat.Select2(False, 0)
+            f = _cut(doc, dir_, t1, d1, t0, off)
+            if f is not None:
+                break
     else:
         f = doc.FeatureManager.FeatureExtrusion2(
             True, False, rev,
@@ -345,9 +444,9 @@ def extrude(doc, profile, z0, z1, plane=0, cut=False, merge=True, name=None,
             bool(merge), True, True,
             t0, off, False)
 
-    end_sketch(sm)
+    doc.ClearSelection2(True)
     if f is None:
-        close_dangling_sketch(doc)
+        _delete_feature(doc, sketch_feat)
         raise RuntimeError(
             "%s fallida en %s, z %s -> %s%s. El perfil no cierra un contorno, o "
             "la operacion no encuentra material."

@@ -315,12 +315,21 @@ def sweep(doc, perfil, trayecto, merge=True):
 # ------------------------------------------------------------------ chapa
 
 def sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano=0):
+    with c.api_command():
+        return _sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano)
+
+
+def _sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano):
     """Brida base desde un perfil ABIERTO de lineas [(x0,y0,x1,y1), ...] en
     coordenadas del croquis del plano (mm). El croquis se deja abierto: la
     llamada lo consume."""
     sm, _ = c.begin_sketch(doc, plano)
     for x0, y0, x1, y1 in lineas_mm:
         sm.CreateLine(_m(x0), _m(y0), 0.0, _m(x1), _m(y1), 0.0)
+    # La brida base se crea con el croquis AUN ABIERTO (como en 34.3): con el
+    # croquis cerrado y seleccionado, en 34.4 la llamada se quedo colgada
+    # (27-11-2026). La caida de 34.4 al editar croquis era de la interfaz y la
+    # evita c.api_command().
     c.end_sketch(sm)
     f = doc.FeatureManager.InsertSheetMetalBaseFlange2(
         _m(espesor_mm), False, _m(radio_mm), _m(largo_mm), 0.0, False, 0, 0, 1,

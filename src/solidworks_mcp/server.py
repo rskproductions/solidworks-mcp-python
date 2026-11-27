@@ -559,7 +559,7 @@ def t_sw_execute_script(a):
     ns = {"sw": app, "doc": c.active_doc(required=False), "c": c, "fx": fx, "mz": mz, "am": am}
     buf = io.StringIO()
     try:
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf), c.api_command():
             exec(compile(script, "<sw_execute_script>", "exec"), ns)
     except Exception as exc:
         raise RuntimeError(
@@ -770,7 +770,24 @@ def handle(msg):
         error(rid, -32601, "Metodo no soportado: %s" % method)
 
 
+def _no_heredar_stdio():
+    """Que los procesos que lance un script NO hereden el canal JSON-RPC.
+
+    Visto el 27-11-2026: un subprocess lanzado desde sw_execute_script heredaba
+    el stdin del servidor (la tuberia con Claude Desktop), sobre el que el
+    servidor tiene una lectura sincrona pendiente; en Windows el hijo se
+    quedaba BLOQUEADO al arrancar (minutos) hasta que llegaba el siguiente
+    mensaje MCP. Y un hijo que escribiera en nuestro stdout romperia el
+    protocolo."""
+    for f in (sys.stdin, sys.stdout):
+        try:
+            os.set_inheritable(f.fileno(), False)
+        except Exception:
+            pass
+
+
 def main():
+    _no_heredar_stdio()
     if "--probe" in sys.argv:
         print(json.dumps({"tools": [t["name"] for t in TOOLS]}, indent=2))
         return

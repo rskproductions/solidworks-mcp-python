@@ -127,6 +127,26 @@ docs/            notas de otros servidores MCP de SOLIDWORKS y de la documentaci
 - **Trabajos largos** (38 relaciones, ~106 s) no caben en el límite de 60 s de una llamada: lánzalos como subproceso que escribe un log y consulta el log. Nunca dos procesos COM contra la misma sesión a la vez.
 - **Planos**: la plantilla `Dibujo.drwdot` viene en metros (fija MMGS con `SetUserPreferenceInteger`); la primera vista reajusta la escala de la hoja (fija `ISheet.SetScale` después); el croquis de una vista usa unidades de modelo con el origen en el centro de la caja del modelo; en una vista de sección `Position` no es el centro de su contorno, y las vistas alineadas se alinean por `Position` (proyecta sin alinear y centra por contorno). Para acotar, `SelectByID2("", "EDGE", x, y)` en coordenadas de hoja calculadas con `IView.ModelToViewTransform` (hoja = T + s·(p·R)) funciona; el valor de la cota confirma que se eligió la arista buena.
 
+### SOLIDWORKS 2026 SP4 (rev 34.4) e inestabilidad (27-11-2026)
+
+- **El servidor ya no arranca SOLIDWORKS.** Solo se adjunta a una sesión abierta
+  (`GetActiveObject`). SOLIDWORKS Design arrancado por COM, sin pasar por
+  3DEXPERIENCE, se queda parado en «debe abrirse desde 3DEXPERIENCE platform».
+- **Caídas al entrar en un croquis por API.** El diario de SOLIDWORKS las sitúa en
+  la interfaz (`swCMBar::GetTotalTabWidth`, el CommandManager recalculando sus
+  pestañas), no en la geometría. Mitigación: `c.api_command()` activa
+  `ISldWorks.CommandInProgress` durante cada script y cada extrusión, y el croquis
+  se cierra antes de crear la operación. Las caídas bajan mucho, pero en esta
+  instalación siguen apareciendo de forma intermitente. SOLIDWORKS también se ha
+  caído solo, sin API, en el componente web de 3DEXPERIENCE (`SWCEFComWrapper`).
+- **Subprocesos desde `sw_execute_script`.** No deben heredar el stdin del
+  servidor: en Windows se bloquean al arrancar mientras el servidor espera la
+  siguiente petición. El servidor lo evita y `scripts/test_all.py` usa
+  `stdin=DEVNULL`.
+- **Batería completa:** `python scripts\test_all.py` (instalación, datos, las 22
+  herramientas por MCP, selftest, probetas). No hagas llamadas al MCP mientras
+  corre.
+
 ### Operaciones de pieza (probadas el 27-09-2026, `scripts/probetas.py`)
 
 - **La plantilla de pieza de fábrica está en METROS**: un DXF de chapa sale 1000 veces

@@ -182,8 +182,9 @@ def p4():
 if __name__ == "__main__":
     pedidas = [int(a) for a in sys.argv[1:]] or [1, 2, 3, 4]
     t0 = time.time()
-    for n in pedidas:
-        {1: p1, 2: p2, 3: p3, 4: p4}[n]()
+    with c.api_command():          # ver core.api_command (caida SW 2026 SP4)
+        for n in pedidas:
+            {1: p1, 2: p2, 3: p3, 4: p4}[n]()
     fallos = [r for r in RES if not r["ok"]]
     print("\n%d pasos, %d fallos, %.1f s" % (len(RES), len(fallos), time.time() - t0))
     with open(os.path.join(DIR, "probetas.json"), "w", encoding="utf-8") as fh:
