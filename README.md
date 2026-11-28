@@ -42,7 +42,7 @@ writing it instead of guessing 20 positional parameters.
 > that opens sketches through `doc.SketchManager` is NOT protected: use `c.extrude`,
 > `fx.sketch_on_plane`/`sketch_on_face` or `c.sketch_inproc` instead.
 
-## Tools (22)
+## Tools (26)
 
 | Group | Tools |
 |---|---|
@@ -51,7 +51,9 @@ writing it instead of guessing 20 positional parameters.
 | Inspection | `sw_list_bodies` `sw_bbox` `sw_list_features` `sw_screenshot` |
 | Save / export | `sw_save_as` `sw_export_step` |
 | Engineering / manufacturing | `sw_mass_properties` (optionally sets the material), `sw_check_machining` (3-axis DFM, default profile Makera Carvera Air, STEP for the CAM), `sw_interferences` (grouped by component pair) |
-| Script | `sw_execute_script` — scope: `sw`, `doc`, `c` (core), `fx` (features), `mz` (machining), `am` (assembly); `readOnly` guard |
+| Properties / drawings / BOM | `sw_properties` (custom properties: list, get, set by type, link to `SW-Mass` or a dimension, per configuration), `sw_drawing` (drawing of a saved part/assembly: first/third angle standard views, extra views with names translated to the SOLIDWORKS language, sheet scale, mm units, BOM table, PDF of all sheets), `sw_bom` (bill of materials from the tree, with properties, CSV) |
+| Events | `sw_events` — record SOLIDWORKS events from outside the process: `start` on the application or the active document (aliases: rebuild, save, open, close, dimension, property, mate...), `read`, `stop`; noisy events filtered, auto-expiry |
+| Script | `sw_execute_script` — scope: `sw`, `doc`, `c` (core), `fx` (features), `mz` (machining), `am` (assembly), `pr` (properties), `dr` (drawings), `ev` (events); `readOnly` guard |
 | **API knowledge** | `sw_api_doc` `sw_api_enum` `sw_api_members` `sw_api_search` `sw_api_example` |
 
 ## Install
@@ -162,6 +164,7 @@ nor the help mention. The short version (details in [README.es.md](README.es.md)
 
 - [eyfel/mcp-server-solidworks](https://github.com/eyfel/mcp-server-solidworks) (SolidPilot)
 - [jaylamping/solidworks-mcp](https://github.com/jaylamping/solidworks-mcp) (TypeScript + .NET, 133 tools)
+- [muerus/SolidWorks-Python](https://github.com/muerus/SolidWorks-Python) (SwPy, MIT): embedded CPython add-in. The type rules of `props.py`, the drawing/BOM structure and the event aliases are adapted from it (credited in each module); in-process execution through its `Execute` survives the SP4 sketch crash.
 
 What we learned from them is in `docs/`.
 

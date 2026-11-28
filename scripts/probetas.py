@@ -48,7 +48,16 @@ def check(nombre, real, teorico, tol=0.05):
 
 def guardar(doc, nombre):
     os.makedirs(DIR, exist_ok=True)
-    c.save_as(doc, os.path.join(DIR, nombre + ".SLDPRT"))
+    ruta = os.path.join(DIR, nombre + ".SLDPRT")
+    # Una pasada anterior deja abierta la probeta del mismo nombre; guardar
+    # encima de un fichero abierto falla en silencio y la pieza queda sin
+    # ruta (P3 no puede exportar su desarrollo). Se cierra esa copia vieja:
+    # es un fichero de la propia bateria, nunca un documento del usuario.
+    sw = c.sw_app()
+    for d in c.soft(sw, "GetDocuments") or []:
+        if (c.soft(d, "GetPathName") or "").lower() == ruta.lower() and d.GetTitle != doc.GetTitle:
+            sw.CloseDoc(d.GetTitle)
+    c.save_as(doc, ruta)
 
 
 # ------------------------------------------------------------------ P1

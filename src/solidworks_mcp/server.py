@@ -227,7 +227,9 @@ TOOLS = [
             "fx (features: revolve, shell, hole_wizard, circular/linear_pattern, "
             "mirror_body, draft, rib, ref_plane_offset, loft, sweep, chapa, "
             "ecuaciones, configuraciones, mass_props), mz (mecanizado: dfm_3ejes, "
-            "export_cam) y am (ensamblaje: add_mate, interferences). "
+            "export_cam), am (ensamblaje: add_mate, interferences, bom), pr "
+            "(propiedades: items, get, set, link, delete), dr (planos: create, add_view, "
+            "insert_bom, info, export) y ev (eventos: start, read, stop). "
             "Escribe en la variable 'result' para devolver datos estructurados; "
             "lo impreso por print() se devuelve en 'stdout'. "
             "\n\n"
@@ -416,6 +418,97 @@ TOOLS = [
             "properties": {"save": {"type": "boolean", "default": False}},
         },
     },
+    {
+        "name": "sw_properties",
+        "description": (
+            "Propiedades personalizadas del documento activo (o de una configuracion). "
+            "action: list | get | set | delete | link. set elige el tipo por el valor "
+            "(texto, numero, si/no) o por 'kind' (text, number, yesno, date AAAA-MM-DD). "
+            "link vincula a una propiedad del sistema ('SW-Mass', 'SW-Material'...) o a una "
+            "cota ('D1@Saliente-Extruir1'); get devuelve el valor resuelto."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "get", "set", "delete", "link"], "default": "list"},
+                "name": {"type": "string"},
+                "value": {"description": "Valor para set (texto, numero o booleano)."},
+                "kind": {"type": "string", "enum": ["text", "number", "yesno", "date"]},
+                "source": {"type": "string", "description": "Para link: 'SW-Mass', 'SW-Material', 'D1@Operacion'..."},
+                "config": {"type": "string", "default": "", "description": "Configuracion ('' = propiedades de archivo)."},
+            },
+        },
+    },
+    {
+        "name": "sw_drawing",
+        "description": (
+            "Planos. action create: dibujo de una pieza o ensamblaje GUARDADO (model_path, "
+            "o el documento activo) con vistas estandar en primer diedro (ISO) o tercero, o "
+            "una lista de vistas, mas vistas extra (p.ej. isometric), escala de hoja y "
+            "unidades mm; opcionalmente tabla de lista de materiales (bom=true, ensamblajes). "
+            "add_view: anade una vista con nombre al dibujo activo. info: hojas y vistas. "
+            "export: copia del documento activo por extension (.pdf con todas las hojas, "
+            ".dxf, .dwg...). Los nombres de vista se traducen al idioma de SOLIDWORKS."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["create", "add_view", "info", "export"], "default": "info"},
+                "model_path": {"type": "string"},
+                "views": {"description": "'first_angle' (defecto), 'third_angle', 'none' o lista ['front','top','right','isometric'...]."},
+                "extra": {"type": "array", "items": {"type": "string"}, "description": "Vistas adicionales, p.ej. ['isometric']."},
+                "scale": {"type": "array", "items": {"type": "number"}, "description": "Escala de hoja [num, den], p.ej. [2, 1]."},
+                "template": {"type": "string"},
+                "view": {"type": "string", "description": "Para add_view: 'isometric', 'front'..."},
+                "at_mm": {"type": "array", "items": {"type": "number"}, "description": "Para add_view: posicion [x, y] en mm de hoja."},
+                "bom": {"type": "boolean", "default": False, "description": "create: insertar tabla de lista de materiales (solo ensamblajes)."},
+                "bom_type": {"type": "string", "enum": ["parts_only", "top_level", "indented"], "default": "parts_only"},
+                "path": {"type": "string", "description": "Para export: ruta de salida con extension."},
+                "all_sheets": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "sw_bom",
+        "description": (
+            "Lista de materiales del ENSAMBLAJE activo calculada del arbol: elemento, nombre, "
+            "configuracion, cantidad y ruta, agrupando instancias y excluyendo suprimidos. "
+            "props lee propiedades personalizadas de cada modelo (p.ej. ['Description']). "
+            "csv_path la guarda ademas en CSV (separador ';', UTF-8). Para la tabla dentro "
+            "de un plano usa sw_drawing con bom=true."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "top_level": {"type": "boolean", "default": True},
+                "props": {"type": "array", "items": {"type": "string"}},
+                "csv_path": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "sw_events",
+        "description": (
+            "Registro de eventos de SOLIDWORKS. start: suscribe a la aplicacion (source='app': "
+            "abrir, nuevo, cerrar, cambio de documento) o al documento activo ('doc': "
+            "reconstruir, guardar, cotas, propiedades, operaciones, relaciones...). events = "
+            "alias (rebuild, save, open, close, dimension, property, add_item, mate...) o "
+            "nombres de la API; sin events graba todo salvo los ruidosos (OnIdleNotify, "
+            "resaltado dinamico...). Caduca sola (minutes, defecto 10, max 120). read: "
+            "devuelve y vacia lo grabado. stop: para (id o todas). status / available."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["start", "read", "stop", "status", "available"], "default": "status"},
+                "source": {"type": "string", "enum": ["app", "doc"], "default": "app"},
+                "events": {"type": "array", "items": {"type": "string"}},
+                "minutes": {"type": "number", "default": 10},
+                "id": {"type": "integer"},
+                "clear": {"type": "boolean", "default": True},
+            },
+        },
+    },
 ]
 
 
@@ -555,8 +648,9 @@ def t_sw_execute_script(a):
     app = c.sw_app()
     before = c.doc_state(c.active_doc(required=False))
 
-    from . import asm as am, features as fx, mecanizado as mz
-    ns = {"sw": app, "doc": c.active_doc(required=False), "c": c, "fx": fx, "mz": mz, "am": am}
+    from . import asm as am, features as fx, mecanizado as mz, props as pr, drawing as dr, events as ev
+    ns = {"sw": app, "doc": c.active_doc(required=False), "c": c, "fx": fx, "mz": mz, "am": am,
+          "pr": pr, "dr": dr, "ev": ev}
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf), c.api_command():
@@ -700,6 +794,103 @@ def t_sw_interferences(a):
     return asm.interferences(doc, coincidencia=bool(a.get("coincidence", False)))
 
 
+def t_sw_properties(a):
+    c = _core()
+    from . import props as P
+    doc = c.active_doc()
+    act = a.get("action", "list")
+    cfg = a.get("config", "") or ""
+    name = a.get("name")
+    if act == "list":
+        return {"doc": doc.GetTitle, "config": cfg, "properties": P.items(doc, cfg)}
+    if not name:
+        raise ValueError("Falta 'name'.")
+    if act == "get":
+        return {"name": name, "value": P.get(doc, name, cfg), "raw": P.raw(doc, name, cfg), "kind": P.kind(doc, name, cfg)}
+    if act == "set":
+        if "value" not in a:
+            raise ValueError("Falta 'value'.")
+        return P.set(doc, name, a["value"], kind=a.get("kind"), config=cfg)
+    if act == "delete":
+        return P.delete(doc, name, cfg)
+    if act == "link":
+        if not a.get("source"):
+            raise ValueError("Falta 'source' (p.ej. 'SW-Mass').")
+        return P.link(doc, name, a["source"], cfg)
+    raise ValueError("action desconocida: %r" % act)
+
+
+def t_sw_drawing(a):
+    c = _core()
+    from . import drawing as D
+    act = a.get("action", "info")
+    if act == "create":
+        path = a.get("model_path")
+        if not path:
+            doc = c.active_doc()
+            path = c.soft(doc, "GetPathName") or ""
+            if not path:
+                raise ValueError("Guarda el modelo antes de hacer su plano (o pasa model_path).")
+        views = a.get("views", "first_angle")
+        if views == "none":
+            views = None
+        dw, out = D.create(path, views=views, extra=a.get("extra"), template=a.get("template"),
+                           scale=a.get("scale"))
+        if a.get("bom"):
+            out["bom"] = D.insert_bom(dw, bom_type=a.get("bom_type", "parts_only"))
+        return out
+    dw = c.active_doc()
+    if act == "info":
+        return D.info(dw)
+    if act == "add_view":
+        if not a.get("model_path"):
+            raise ValueError("Falta 'model_path'.")
+        return D.add_view(dw, a["model_path"], a.get("view", "isometric"), tuple(a.get("at_mm") or (300, 200)))
+    if act == "export":
+        if not a.get("path"):
+            raise ValueError("Falta 'path'.")
+        return D.export(dw, a["path"], all_sheets=bool(a.get("all_sheets", True)))
+    raise ValueError("action desconocida: %r" % act)
+
+
+def t_sw_bom(a):
+    c = _core()
+    from . import asm
+    doc = c.active_doc()
+    if c.doc_type(doc) != 2:
+        raise ValueError("El documento activo no es un ensamblaje.")
+    out = asm.bom(doc, top_level=bool(a.get("top_level", True)), props=a.get("props"))
+    if a.get("csv_path"):
+        import csv
+        ruta = os.path.abspath(a["csv_path"])
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        extra = list(a.get("props") or [])
+        with open(ruta, "w", encoding="utf-8-sig", newline="") as fh:
+            wr = csv.writer(fh, delimiter=";")
+            wr.writerow(["item", "nombre", "configuracion", "cantidad"] + extra + ["ruta"])
+            for f in out["filas"]:
+                wr.writerow([f["item"], f["name"], f["config"], f["quantity"]]
+                            + [(f.get("props") or {}).get(p) for p in extra] + [f["path"]])
+        out["csv"] = ruta
+    return out
+
+
+def t_sw_events(a):
+    from . import events as E
+    act = a.get("action", "status")
+    if act == "start":
+        return E.start(a.get("source", "app"), a.get("events"), a.get("minutes", 10))
+    if act == "read":
+        return E.read(clear=bool(a.get("clear", True)))
+    if act == "stop":
+        return E.stop(a.get("id"))
+    if act == "available":
+        c = _core()
+        doc = c.active_doc(required=False)
+        return E.available(a.get("source", "app"), c.doc_type(doc) if doc is not None else 1)
+    return E.status()
+
+
 HANDLERS = {t.__name__[2:]: t for t in [
     t_sw_connect, t_sw_doc_info, t_sw_new_part, t_sw_open, t_sw_extrude,
     t_sw_list_bodies, t_sw_bbox, t_sw_list_features, t_sw_rebuild,
@@ -707,6 +898,7 @@ HANDLERS = {t.__name__[2:]: t for t in [
     t_sw_execute_script, t_sw_api_search, t_sw_api_doc, t_sw_api_enum,
     t_sw_api_members, t_sw_api_example, t_sw_screenshot,
     t_sw_mass_properties, t_sw_check_machining, t_sw_interferences,
+    t_sw_properties, t_sw_drawing, t_sw_bom, t_sw_events,
 ]}
 
 
@@ -818,6 +1010,11 @@ def main():
             if msg.get("id") is not None:
                 error(msg["id"], -32603, "Error interno del servidor")
     log("stdin cerrado, saliendo")
+    try:
+        from . import events
+        events.stop()          # retirar los receptores de SOLIDWORKS antes de salir
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

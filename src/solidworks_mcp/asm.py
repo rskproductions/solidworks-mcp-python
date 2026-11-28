@@ -223,3 +223,53 @@ def interferences(asm, coincidencia=False, ignorar_ocultos=True):
         p["volumen_mm3"] = round(p["volumen_mm3"], 4)
         p["max_mm3"] = round(p["max_mm3"], 4)
     return {"interferencias": len(ints), "parejas": out}
+
+
+# ------------------------------------------------------------------ lista de materiales
+
+def bom(asm, top_level=True, props=None):
+    """Lista de materiales calculada del arbol (sin tabla en un dibujo; para la
+    tabla ver drawing.insert_bom). Agrupa por (archivo, configuracion) y
+    excluye los componentes suprimidos. props: nombres de propiedades
+    personalizadas a leer de cada modelo (p.ej. ["Description", "PartNo"]);
+    primero en la configuracion referenciada y, si no esta, en el archivo.
+
+    Agrupacion adaptada de SwPy (swpy/assembly.py, muerus/SolidWorks-Python, MIT).
+    """
+    import collections
+    import os
+    from . import props as P
+
+    cuenta = collections.Counter()
+    modelo = {}
+    for comp in list(asm.GetComponents(bool(top_level)) or []):
+        # GetSuppression2: 0 suprimido, 1 aligerado, 2/3 resuelto. NO IsSuppressed:
+        # devuelve True tambien para los componentes ALIGERADOS (comprobado
+        # 28-11-2026 con OdomeKron abierto en solo lectura: los 22 daban True).
+        if c.soft(comp, "GetSuppression2") == 0:
+            continue
+        ruta = c.soft(comp, "GetPathName") or ""
+        cfg = c.soft(comp, "ReferencedConfiguration") or ""
+        cuenta[(ruta, cfg)] += 1
+        modelo.setdefault((ruta, cfg), comp)
+    filas = []
+    for i, ((ruta, cfg), n) in enumerate(sorted(cuenta.items(), key=lambda kv: os.path.basename(kv[0][0]).lower()), 1):
+        fila = {"item": i, "name": os.path.splitext(os.path.basename(ruta))[0], "config": cfg,
+                "quantity": n, "path": ruta}
+        if props:
+            doc = c.soft(modelo[(ruta, cfg)], "GetModelDoc2")
+            vals = {}
+            for p in props:
+                v = None
+                if doc is not None:
+                    for where in (cfg, ""):
+                        try:
+                            v = P.get(doc, p, config=where)
+                            break
+                        except (KeyError, Exception):
+                            continue
+                vals[p] = v
+            fila["props"] = vals
+        filas.append(fila)
+    return {"filas": filas, "componentes": sum(cuenta.values()), "distintos": len(cuenta),
+            "nivel": "superior" if top_level else "todos los niveles"}

@@ -68,7 +68,7 @@ Sin `pip install`, añade `"env": {"PYTHONPATH": "C:\\ruta\\a\\solidworks-mcp-py
 SOLIDWORKS tiene que estar abierto. `stdout` es del protocolo; los logs van a
 `stderr` y a `data/server.log`.
 
-## Herramientas (22)
+## Herramientas (26)
 
 | Grupo | Tools |
 |---|---|
@@ -77,7 +77,9 @@ SOLIDWORKS tiene que estar abierto. `stdout` es del protocolo; los logs van a
 | Inspección | `sw_list_bodies` `sw_bbox` `sw_list_features` `sw_screenshot` |
 | Guardar / exportar | `sw_save_as` `sw_export_step` |
 | Ingeniería / fabricación | `sw_mass_properties` (y material), `sw_check_machining` (DFM de fresado 3 ejes, perfil Makera Carvera Air, STEP para el CAM), `sw_interferences` (agrupadas por pareja) |
-| Script | `sw_execute_script` — scope: `sw`, `doc`, `c` (core), `fx` (features), `mz` (mecanizado), `am` (ensamblaje); `readOnly` con filtro previo + diff de estado posterior |
+| Propiedades / planos / lista de materiales | `sw_properties` (propiedades personalizadas: listar, leer, escribir por tipo, vincular a `SW-Mass` o a una cota, por configuración), `sw_drawing` (plano de una pieza o ensamblaje guardado: vistas estándar en 1.er o 3.er diedro, vistas extra con el nombre traducido al idioma de SOLIDWORKS, escala de hoja, unidades en mm, tabla de lista de materiales, PDF de todas las hojas), `sw_bom` (lista de materiales desde el árbol, con propiedades, CSV) |
+| Eventos | `sw_events` — graba eventos de SOLIDWORKS desde fuera del proceso: `start` sobre la aplicación o el documento activo (alias: rebuild, save, open, close, dimension, property, mate...), `read`, `stop`; filtra los ruidosos y caduca sola |
+| Script | `sw_execute_script` — scope: `sw`, `doc`, `c` (core), `fx` (features), `mz` (mecanizado), `am` (ensamblaje), `pr` (propiedades), `dr` (planos), `ev` (eventos); `readOnly` con filtro previo + diff de estado posterior |
 | **Conocimiento de la API** | `sw_api_doc` `sw_api_enum` `sw_api_members` `sw_api_search` `sw_api_example` |
 
 Los scripts pueden seguir usando los nombres históricos (`import sw_core as c`,
@@ -272,6 +274,23 @@ Ni la typelib ni la ayuda oficial mencionan esto: solo aparece chocando contra
 ello.
 
 `server.py` usa la misma función (`c.soft`); no hay copias locales.
+
+### Eventos desde fuera del proceso (28-11-2026)
+
+- SOLIDWORKS no da su `ITypeInfo` por el objeto vivo (por eso falla makepy): la biblioteca de tipos se carga del
+  registro y de ella salen IID y DISPID de `DSldWorksEvents`, `DPartDocEvents`, `DAssemblyDocEvents` y `DDrawingDocEvents`.
+- El receptor responde a `QueryInterface` del IID de eventos con su `IDispatch` desde `_query_interface_`; si ese IID va
+  en `_com_interfaces_`, pywin32 busca una pasarela que no tiene y `Advise` da `E_NOINTERFACE`.
+- Vive en un hilo MTA propio, no llama a la API dentro del evento, devuelve siempre 0 y caduca sola. Cada evento es una
+  llamada de SOLIDWORKS a este proceso: por eso `OnIdleNotify` y el resaltado dinámico no se graban por defecto.
+- Componentes **aligerados**: `IComponent2.IsSuppressed` devuelve `True`; para la lista de materiales se usa
+  `GetSuppression2` (0 = suprimido).
+
+## Proyectos relacionados
+
+- [muerus/SolidWorks-Python](https://github.com/muerus/SolidWorks-Python) (SwPy, MIT): complemento con CPython dentro de
+  SOLIDWORKS. De él vienen, adaptadas y citadas en cada módulo, las reglas de tipos de `props.py`, la estructura de planos
+  y lista de materiales y los alias de eventos. Ejecutar dentro con su `Execute` también evita la caída de SP4.
 
 ## Licencia
 

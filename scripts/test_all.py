@@ -2,9 +2,9 @@
 """
 Bateria completa, de la instalacion al uso, contra SOLIDWORKS abierto:
 
-  A  instalacion   pip install -e ., import, --probe (22 tools), scripts compilan
+  A  instalacion   pip install -e ., import, --probe (26 tools), scripts compilan
   B  datos         indice de la ayuda, volcado de la typelib, constantes
-  C  protocolo MCP un servidor real por stdio llamando a LAS 22 herramientas
+  C  protocolo MCP un servidor real por stdio llamando a LAS 26 herramientas
   D  selftest      scripts/selftest.py (lectura) y --build
   E  probetas      scripts/probetas.py (23 pasos verificados por volumen)
 
@@ -74,7 +74,7 @@ def fase_a():
         n = len(json.loads(p.stdout)["tools"])
     except Exception:
         n = -1
-    rec("A", "--probe", n == 22, "%d herramientas" % n, t)
+    rec("A", "--probe", n == 26, "%d herramientas" % n, t)
     p, t = run([PY, "-m", "compileall", "-q", "src", "tools", "scripts"])
     rec("A", "compileall src/tools/scripts", p.returncode == 0, p.stdout[-100:], t)
 
@@ -148,7 +148,7 @@ def fase_c():
         rec("C", "initialize", "result" in r, r.get("result", {}).get("serverInfo"))
         r = cli.llamar("tools/list")
         n = len(r.get("result", {}).get("tools", []))
-        rec("C", "tools/list", n == 22, "%d herramientas" % n)
+        rec("C", "tools/list", n == 26, "%d herramientas" % n)
 
         def t(nombre, args=None, check=lambda d: True, timeout=120, etiqueta=None):
             try:
@@ -196,7 +196,44 @@ def fase_c():
         t("sw_save_as", {"path": prt, "step": True}, lambda d: os.path.exists(prt))
         stp = os.path.join(T, "pieza_test_b.step")
         t("sw_export_step", {"path": stp}, lambda d: os.path.exists(stp) and os.path.getsize(stp) > 1000)
+
+        # propiedades personalizadas y eventos del documento (pieza guardada)
+        t("sw_events", {"action": "start", "source": "doc", "events": ["rebuild", "property"], "minutes": 5},
+          lambda d: d.get("activa"), etiqueta="sw_events start (doc)")
+        t("sw_properties", {"action": "set", "name": "PartNo", "value": "MCP-001"},
+          lambda d: d["value"] == "MCP-001" and d["kind"] == "text", etiqueta="sw_properties set (texto)")
+        t("sw_properties", {"action": "set", "name": "Qty", "value": 4},
+          lambda d: d["value"] == "4" and d["kind"] == "number", etiqueta="sw_properties set (numero)")
+        t("sw_properties", {"action": "set", "name": "Comprada", "value": False},
+          lambda d: d["kind"] == "yesno", etiqueta="sw_properties set (si/no)")
+        t("sw_properties", {"action": "link", "name": "Peso", "source": "SW-Mass"},
+          lambda d: d["kind"] == "text", etiqueta="sw_properties link (SW-Mass)")
+        t("sw_properties", {"action": "get", "name": "Peso"},
+          lambda d: "SW-Mass" in d["raw"] and any(ch.isdigit() for ch in d["value"]), etiqueta="sw_properties get (vinculada)")
+        t("sw_properties", {"action": "delete", "name": "Qty"}, lambda d: d.get("deleted") == "Qty",
+          etiqueta="sw_properties delete")
+        t("sw_properties", None, lambda d: [p["name"] for p in d["properties"]] == ["PartNo", "Comprada", "Peso"],
+          etiqueta="sw_properties list")
+        t("sw_rebuild", {"full": True}, etiqueta="sw_rebuild (con eventos)")
+        t("sw_events", {"action": "read"},
+          lambda d: {"AddCustomPropertyNotify", "RegenPostNotify2"} <= {e["event"] for e in d["events"]}
+          or {"AddCustomPropertyNotify", "RegenPostNotify"} <= {e["event"] for e in d["events"]},
+          etiqueta="sw_events read")
+        t("sw_events", {"action": "stop"}, lambda d: len(d.get("paradas", [])) >= 1, etiqueta="sw_events stop")
+        t("sw_save_as", {"path": prt}, lambda d: os.path.exists(prt), etiqueta="sw_save_as (con propiedades)")
+
         t("sw_close", None, lambda d: d.get("closed"))
+
+        # plano de la pieza guardada
+        pdf = os.path.join(T, "pieza_test.pdf")
+        t("sw_drawing", {"action": "create", "model_path": prt, "views": "first_angle", "extra": ["isometric"],
+                         "scale": [2, 1]},
+          lambda d: len(d["views"]) >= 4 and d["sheet_scale"] == [2.0, 1.0], etiqueta="sw_drawing create (pieza)")
+        t("sw_drawing", {"action": "info"}, lambda d: len(d["sheets"]) >= 1, etiqueta="sw_drawing info")
+        t("sw_drawing", {"action": "export", "path": pdf}, lambda d: os.path.getsize(pdf) > 5000,
+          etiqueta="sw_drawing export (pdf)")
+        t("sw_close", None, lambda d: d.get("closed"), etiqueta="sw_close (plano)")
+
         t("sw_open", {"path": prt}, lambda d: True)
         t("sw_doc_info", None, lambda d: d.get("type") == 1, etiqueta="sw_doc_info (reabierta)")
         t("sw_close", None, lambda d: d.get("closed"), etiqueta="sw_close (reabierta)")
@@ -207,6 +244,16 @@ def fase_c():
             t("sw_doc_info", None, lambda d: d.get("components", 0) >= 20, etiqueta="sw_doc_info (ensamblaje)")
             t("sw_bbox", None, lambda d: abs(d["bbox_mm"]["size"][0] - 77) < 0.5, etiqueta="sw_bbox (ensamblaje)")
             t("sw_interferences", None, lambda d: "parejas" in d, timeout=300)
+            csv_bom = os.path.join(T, "odomekron_bom.csv")
+            t("sw_bom", {"props": ["Description"], "csv_path": csv_bom},
+              lambda d: d["componentes"] >= 20 and d["distintos"] >= 5 and os.path.exists(csv_bom)
+              and sum(f["quantity"] for f in d["filas"]) == d["componentes"])
+            pdf_asm = os.path.join(T, "odomekron_plano.pdf")
+            t("sw_drawing", {"action": "create", "model_path": ODOMEKRON, "views": ["isometric"], "bom": True},
+              lambda d: len(d["bom"]["filas"]) >= 3, etiqueta="sw_drawing create (ensamblaje + lista)", timeout=180)
+            t("sw_drawing", {"action": "export", "path": pdf_asm}, lambda d: os.path.getsize(pdf_asm) > 5000,
+              etiqueta="sw_drawing export (pdf ensamblaje)")
+            t("sw_close", None, lambda d: d.get("closed"), etiqueta="sw_close (plano ensamblaje)")
             t("sw_close", None, lambda d: d.get("closed"), etiqueta="sw_close (ensamblaje)")
         else:
             rec("C", "ensamblaje OdomeKron", None, "no existe " + ODOMEKRON)
