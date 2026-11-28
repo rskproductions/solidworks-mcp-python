@@ -28,6 +28,19 @@ writing it instead of guessing 20 positional parameters.
 > are more, end them all (or reboot) and start SOLIDWORKS once. The server
 > mitigates what it can (`CommandInProgress`, closing sketches before features,
 > never launching SOLIDWORKS itself), but these crashes are SOLIDWORKS' own.
+>
+> **Workaround (28-11-2026): in-process sketches.** The sketch crash only happens
+> when the calls come from another process: the same sequence as a VBA macro inside
+> SOLIDWORKS never failed, even when launched from Python with `RunMacro2`. So the
+> server sends every sketch, and the feature that consumes it, as a batch of
+> commands to an interpreter macro, `src/solidworks_mcp/runner/sw_mcp_runner.swp`
+> (source: `sw_mcp_runner.bas`). With it the full test suite passes on SP4
+> (45 checks, 0 failures). If the `.swp` is missing, create it once: Tools > Macro >
+> New, save it as `sw_mcp_runner.swp` in that folder, paste the whole `.bas` and
+> save. `SW_MCP_INPROC=0` goes back to direct COM. Reads (bodies, bbox, mass,
+> interferences, export) still use direct COM. Your own `sw_execute_script` code
+> that opens sketches through `doc.SketchManager` is NOT protected: use `c.extrude`,
+> `fx.sketch_on_plane`/`sketch_on_face` or `c.sketch_inproc` instead.
 
 ## Tools (22)
 

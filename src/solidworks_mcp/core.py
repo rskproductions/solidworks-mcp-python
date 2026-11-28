@@ -292,6 +292,252 @@ def doc_type(doc):
 
 
 # --------------------------------------------------------------------------
+# ejecucion EN PROCESO (macro sw_mcp_runner.swp)
+# --------------------------------------------------------------------------
+#
+# SOLIDWORKS 2026 SP4 (34.4) se cae al entrar o salir de un croquis cuando
+# las llamadas COM llegan desde otro proceso (este). La misma secuencia como
+# macro VBA dentro de SOLIDWORKS no falla, tampoco lanzada desde aqui con
+# RunMacro2 (28-11-2026, 50 croquis seguidos). Por eso los croquis y la
+# operacion que los consume se mandan como un LOTE de ordenes a la macro
+# interprete runner/sw_mcp_runner.swp (fuente: sw_mcp_runner.bas).
+# Las lecturas (cuerpos, bbox, masas...) siguen por COM directo.
+
+RUNNER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runner")
+_runner_modulo = None
+
+
+def runner_swp():
+    return os.environ.get("SW_MCP_RUNNER") or os.path.join(RUNNER_DIR, "sw_mcp_runner.swp")
+
+
+def inproc_enabled():
+    """True si los croquis se ejecutan en proceso. SW_MCP_INPROC=0 lo
+    desactiva; sin el .swp creado se usa la via directa de siempre."""
+    return os.environ.get("SW_MCP_INPROC", "1") != "0" and os.path.isfile(runner_swp())
+
+
+def _enc(v):
+    if v is None:
+        return "n:"
+    if isinstance(v, w.VARIANT) and v.value is None:
+        return "n:"
+    if isinstance(v, bool):
+        return "b:1" if v else "b:0"
+    if isinstance(v, int):
+        return "i:%d" % v
+    if isinstance(v, float):
+        return "d:" + repr(v).upper()
+    if isinstance(v, str):
+        if "\t" in v or "\n" in v or "\r" in v:
+            raise ValueError("Texto con tabulador o salto de linea: %r" % v)
+        return "s:" + v
+    raise TypeError("Argumento no admitido en un lote en proceso: %r" % (v,))
+
+
+def _dec(t):
+    tipo, val = t[:2], t[2:]
+    if tipo == "o:":
+        return val or None            # nombre del objeto, o None
+    if tipo == "b:":
+        return val == "1"
+    if tipo == "d:":
+        return float(val)
+    if tipo == "e:":
+        return None
+    if tipo == "a:":
+        return [float(x) for x in val.split(";") if x.strip()]
+    return val
+
+
+class Lote:
+    """Ordenes para la macro interprete. Cada metodo devuelve el indice de
+    su resultado en la lista que devuelve run()."""
+
+    def __init__(self):
+        self.ops = []
+
+    def _op(self, *campos):
+        self.ops.append("\t".join(campos))
+        return len(self.ops) - 1
+
+    def call(self, obj, metodo, *args):
+        return self._op("CALL", obj, metodo, *[_enc(a) for a in args])
+
+    def set(self, obj, prop, valor):
+        return self._op("SET", obj, prop, _enc(valor))
+
+    def clearsel(self):
+        return self._op("CLEARSEL")
+
+    def selfeat(self, nombre, append=False, marca=0):
+        return self._op("SELFEAT", nombre, _enc(bool(append)), _enc(int(marca)))
+
+    def sellast(self, append=False, marca=0):
+        return self._op("SELLAST", _enc(bool(append)), _enc(int(marca)))
+
+    def sketch_begin(self):
+        return self._op("SKETCH_BEGIN")
+
+    def sketch_end(self):
+        return self._op("SKETCH_END")
+
+    def skxform(self):
+        return self._op("SKXFORM")
+
+    def run(self):
+        return run_lote(self.ops)
+
+
+class SketchGrabador:
+    """Sustituye al SketchManager en los callbacks de dibujo: cada llamada
+    (CreateLine, CreateCircleByRadius, CreateArc...) se graba en el lote
+    en vez de ir por COM. Devuelve el indice de la orden, no el segmento."""
+
+    def __init__(self, lote):
+        object.__setattr__(self, "_lote", lote)
+
+    def __getattr__(self, nombre):
+        lote = object.__getattribute__(self, "_lote")
+        return lambda *a: lote.call("SM", nombre, *a)
+
+    def __setattr__(self, nombre, valor):
+        object.__getattribute__(self, "_lote").set("SM", nombre, valor)
+
+
+def run_lote(ops):
+    """Escribe lote.txt, lo ejecuta con RunMacro2 y devuelve la lista de
+    resultados (uno por orden). Error de la macro -> RuntimeError."""
+    global _runner_modulo
+    swp = runner_swp()
+    carpeta = os.path.dirname(swp)
+    entrada = os.path.join(carpeta, "lote.txt")
+    salida = os.path.join(carpeta, "resultado.txt")
+    with open(entrada, "w", encoding="utf-8-sig", newline="\n") as fh:
+        fh.write("\n".join(ops) + "\n")
+    if os.path.exists(salida):
+        os.remove(salida)
+    app = sw_app()
+    wait_ready()
+    stem = os.path.splitext(os.path.basename(swp))[0]
+    candidatos = [m for m in (_runner_modulo, stem + "1", stem, "Module1") if m]
+    errores = []
+    ok = False
+    for mod in dict.fromkeys(candidatos):
+        err = w.VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+        ok = bool(app.RunMacro2(swp, mod, "main", 1, err))
+        if ok:
+            _runner_modulo = mod
+            break
+        errores.append("%s:%s" % (mod, err.value))
+    if not ok:
+        raise RuntimeError("RunMacro2 no pudo ejecutar %s (modulo:error %s)." % (swp, ", ".join(errores)))
+    if not os.path.exists(salida):
+        raise RuntimeError("La macro interprete no escribio %s." % salida)
+    with open(salida, encoding="utf-8-sig") as fh:
+        lineas = [l.rstrip("\r\n") for l in fh if l.strip()]
+    res = [None] * len(ops)
+    fin = False
+    for l in lineas:
+        campos = l.split("\t")
+        if campos[0] == "R":
+            res[int(campos[1])] = _dec(campos[2])
+        elif campos[0] == "FIN":
+            fin = True
+        elif campos[0] == "E":
+            i = int(campos[1])
+            orden = ops[i] if 0 <= i < len(ops) else "(inicio)"
+            raise RuntimeError("Macro interprete, orden %d %r: error %s: %s"
+                               % (i, orden.split("\t")[:3], campos[2], campos[3] if len(campos) > 3 else ""))
+    if not fin:
+        raise RuntimeError("La macro interprete no termino (resultado incompleto).")
+    return res
+
+
+class SketchProxy:
+    """Hace de 'sk' (croquis activo) en los callbacks de dibujo en proceso.
+    Solo sirve para convertir puntos del modelo a coordenadas del croquis
+    (features.sketch_point). La primera vez que se pide, abre el croquis en
+    proceso y lee su ModelToSketchTransform; el calculo es Python puro."""
+
+    def __init__(self, abrir):
+        self._abrir = abrir
+        self._xf = None
+
+    def model_to_sketch(self, x, y, z):
+        """Punto del modelo en METROS -> (x, y, z) del croquis en metros.
+        MathTransform.ArrayData: [0..8] rotacion 3x3, [9..11] traslacion,
+        [12] escala; p' = (p . R) * escala + T (vector fila)."""
+        if self._xf is None:
+            self._xf = self._abrir()
+        a = self._xf
+        s = a[12] if len(a) > 12 and a[12] else 1.0
+        return [(x * a[0] + y * a[3] + z * a[6]) * s + a[9],
+                (x * a[1] + y * a[4] + z * a[7]) * s + a[10],
+                (x * a[2] + y * a[5] + z * a[8]) * s + a[11]]
+
+
+def last_sketch_feature(doc):
+    """Ultimo croquis del arbol. NO vale FeatureByPositionReverse(0): en
+    piezas de chapa la ultima operacion es siempre 'Chapa desplegada'."""
+    k = 0
+    while True:
+        f = doc.FeatureByPositionReverse(k)
+        if f is None:
+            return None
+        if f.GetTypeName2 in ("ProfileFeature", "3DProfileFeature"):
+            return f
+        k += 1
+
+
+def feature_by_name(doc, nombre):
+    f = doc.FirstFeature
+    while f is not None:
+        if f.Name == nombre:
+            return f
+        f = f.GetNextFeature
+    return None
+
+
+def sketch_inproc(doc, dibujar, plano=None, limpiar=True):
+    """Croquis completo en proceso. plano: nombre de la feature de plano a
+    seleccionar (None = usar la seleccion actual, p.ej. una cara).
+    dibujar(sm, sk): sm es un SketchGrabador y sk un SketchProxy. Devuelve
+    la feature del croquis creado."""
+    inicio = Lote()
+    if limpiar:
+        inicio.clearsel()
+    if plano is not None:
+        inicio.selfeat(plano)
+    inicio.sketch_begin()
+    estado = {"abierto": False}
+
+    def abrir():                      # croquis abierto YA, para leer su transformada
+        i = inicio.skxform()
+        xf = inicio.run()[i]
+        estado["abierto"] = True
+        return xf
+
+    cuerpo = Lote()
+    try:
+        dibujar(SketchGrabador(cuerpo), SketchProxy(abrir))
+    except Exception:
+        if estado["abierto"]:
+            cierre = Lote()
+            cierre.sketch_end()
+            try:
+                cierre.run()
+            except RuntimeError:
+                pass
+        raise
+    final = Lote()
+    final.ops = ([] if estado["abierto"] else list(inicio.ops)) + list(cuerpo.ops)
+    final.sketch_end()
+    final.run()
+    return last_sketch_feature(doc)
+
+
+# --------------------------------------------------------------------------
 # planos y croquis
 # --------------------------------------------------------------------------
 
@@ -433,7 +679,7 @@ def close_sketch_select(doc, sm):
     end_sketch(sm)
     if sm.ActiveSketch is not None:
         sm.InsertSketch(True)
-    sk = doc.FeatureByPositionReverse(0)
+    sk = last_sketch_feature(doc)       # no la ultima feature: en chapa es 'Chapa desplegada'
     doc.ClearSelection2(True)
     sk.Select2(False, 0)
     return sk
@@ -452,24 +698,109 @@ def _delete_feature(doc, feat):
 
 def extrude(doc, profile, z0, z1, plane=0, cut=False, merge=True, name=None,
             through=False):
+    if inproc_enabled():
+        return _extrude_inproc(doc, profile, z0, z1, plane, cut, merge, name, through)
     with api_command():
         return _extrude(doc, profile, z0, z1, plane, cut, merge, name, through)
 
 
+def _extrude_inproc(doc, profile, z0, z1, plane, cut, merge, name, through):
+    """Como _extrude, pero croquis + operacion se ejecutan dentro de
+    SOLIDWORKS con la macro interprete (ver run_lote)."""
+    planes = ref_planes(doc)
+    if not planes:
+        raise RuntimeError("El documento no tiene planos de referencia.")
+    if plane >= len(planes):
+        raise ValueError("plane=%d fuera de rango; el documento tiene %d planos." % (plane, len(planes)))
+    plane_name = planes[plane].Name
+    d, rev, t0, off = _depth_args(z0, z1)
+    t1 = 1 if through else 0
+    d1 = 0.0 if through else d
+
+    croquis = Lote()
+    croquis.clearsel()
+    croquis.selfeat(plane_name)
+    croquis.sketch_begin()
+    draw_profile(SketchGrabador(croquis), profile)     # valida antes de ejecutar nada
+    croquis.sketch_end()
+    croquis.run()
+    sk = last_sketch_feature(doc)                      # lectura por COM, croquis ya cerrado
+    if sk is None:
+        raise RuntimeError("No se encontro el croquis recien creado en %s." % plane_name)
+    sketch_name = sk.Name
+
+    lote = Lote()
+    lote.clearsel()
+    lote.selfeat(sketch_name)
+    if cut:
+        i_f = lote.call("FM", "FeatureCut4", *_cut_args((not rev), t1, d1, t0, off))
+    else:
+        i_f = lote.call("FM", "FeatureExtrusion2", *_ext_args(rev, t1, d1, merge, t0, off))
+    fname = lote.run()[i_f]
+
+    if cut and not fname:            # sentido contrario (ver _extrude)
+        l2 = Lote()
+        l2.clearsel()
+        l2.selfeat(sketch_name)
+        j = l2.call("FM", "FeatureCut4", *_cut_args(rev, t1, d1, t0, off))
+        fname = l2.run()[j]
+
+    if not fname:
+        l3 = Lote()
+        l3.clearsel()
+        l3.selfeat(sketch_name)
+        l3.call("DOC", "EditDelete")
+        l3.clearsel()
+        try:
+            l3.run()
+        except RuntimeError:
+            pass
+        raise RuntimeError(
+            "%s fallida en %s, z %s -> %s%s. El perfil no cierra un contorno, o "
+            "la operacion no encuentra material."
+            % ("Cut" if cut else "Extrusion", plane_name, z0, z1,
+               " (por todo)" if through else "")
+        )
+    if name:
+        f = feature_by_name(doc, fname)
+        try:
+            if f is not None:
+                f.Name = name
+                fname = name
+        except Exception:
+            pass
+    return {"feature": fname, "plane": plane_name, "cut": bool(cut)}
+
+
+def _cut_args(dir_, t1, d1, t0, off):
+    return (True, False, bool(dir_),   # Sd, Flip, Dir
+            t1, 0,                     # T1 (0 ciega, 1 por todo), T2
+            d1, 0.0,                   # D1, D2
+            False, False, False, False,   # Dchk1/2, Ddir1/2
+            0.0, 0.0,                  # Dang1, Dang2
+            False, False,              # OffsetReverse1/2
+            False, False,              # TranslateSurface1/2
+            False,                     # NormalCut
+            True, True,                # UseFeatScope, UseAutoSelect
+            False, False, False,       # AssemblyFeatureScope, AutoSelectComponents, PropagateToParts
+            t0, off, False,            # T0, StartOffset, FlipStartOffset
+            False)                     # OptimizeGeometry
+
+
+def _ext_args(rev, t1, d1, merge, t0, off):
+    return (True, False, bool(rev),
+            t1, 0,
+            d1, 0.0,
+            False, False, False, False,
+            0.0, 0.0,
+            False, False,
+            False, False,
+            bool(merge), True, True,
+            t0, off, False)
+
+
 def _cut(doc, dir_, t1, d1, t0, off):
-    return doc.FeatureManager.FeatureCut4(
-        True, False, bool(dir_),   # Sd, Flip, Dir
-        t1, 0,                     # T1 (0 ciega, 1 por todo), T2
-        d1, 0.0,                   # D1, D2
-        False, False, False, False,   # Dchk1/2, Ddir1/2
-        0.0, 0.0,                  # Dang1, Dang2
-        False, False,              # OffsetReverse1/2
-        False, False,              # TranslateSurface1/2
-        False,                     # NormalCut
-        True, True,                # UseFeatScope, UseAutoSelect
-        False, False, False,       # AssemblyFeatureScope, AutoSelectComponents, PropagateToParts
-        t0, off, False,            # T0, StartOffset, FlipStartOffset
-        False)                     # OptimizeGeometry
+    return doc.FeatureManager.FeatureCut4(*_cut_args(dir_, t1, d1, t0, off))
 
 
 def _extrude(doc, profile, z0, z1, plane, cut, merge, name, through):

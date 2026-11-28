@@ -32,3 +32,7 @@ desktop.ini
 *.sldprt
 *.sldasm
 *.slddrw
+
+# Ficheros de intercambio del interprete en proceso (runner)
+src/solidworks_mcp/runner/lote.txt
+src/solidworks_mcp/runner/resultado.txt

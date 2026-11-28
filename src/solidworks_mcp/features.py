@@ -118,6 +118,8 @@ def select_face_ray(doc, origen_mm, direccion, append=False, mark=0, radio_mm=0.
 
 def sketch_point(sketch, x, y, z):
     """Punto del modelo (mm) -> coordenadas del croquis (m), para CreateLine & co."""
+    if isinstance(sketch, c.SketchProxy):          # croquis en proceso
+        return sketch.model_to_sketch(_m(x), _m(y), _m(z))[:2]
     mu = c.sw_app().GetMathUtility
     p = c.call_method(mu, "CreatePoint", _arr([_m(x), _m(y), _m(z)]))
     p = p.MultiplyTransform(sketch.ModelToSketchTransform)
@@ -128,12 +130,26 @@ def _close_sketch(doc):
     sm = doc.SketchManager
     sm.AddToDB = False
     sm.InsertSketch(True)
-    return last_feature(doc)
+    return c.last_sketch_feature(doc)
 
 
 def sketch_on_plane(doc, plane, dibujar):
     """Croquis en un plano (indice 0..2 o feature de plano). dibujar(sm, sk)
-    crea las entidades; devuelve la feature del croquis."""
+    crea las entidades; devuelve la feature del croquis.
+
+    Con la macro interprete instalada (c.inproc_enabled) el croquis se hace
+    DENTRO de SOLIDWORKS: sm es un c.SketchGrabador y sk un c.SketchProxy
+    (solo vale para sketch_point), asi que dibujar solo debe llamar a metodos
+    de sm con argumentos simples."""
+    if c.inproc_enabled():
+        if isinstance(plane, int):
+            planos = c.ref_planes(doc)
+            if plane >= len(planos):
+                raise ValueError("plano %d fuera de rango (%d planos)." % (plane, len(planos)))
+            nombre = planos[plane].Name
+        else:
+            nombre = plane.Name
+        return c.sketch_inproc(doc, dibujar, plano=nombre)
     if isinstance(plane, int):
         c.select_plane(doc, plane)
     else:
@@ -152,6 +168,8 @@ def sketch_on_face(doc, origen_mm, direccion, dibujar):
     doc.ClearSelection2(True)
     if not select_face_ray(doc, origen_mm, direccion):
         raise RuntimeError("El rayo %s -> %s no corta ninguna cara." % (origen_mm, direccion))
+    if c.inproc_enabled():                 # la cara queda seleccionada: no limpiar
+        return c.sketch_inproc(doc, dibujar, plano=None, limpiar=False)
     sm = doc.SketchManager
     sm.AddToDB = True
     sm.InsertSketch(True)
@@ -314,7 +332,30 @@ def sweep(doc, perfil, trayecto, merge=True):
 
 # ------------------------------------------------------------------ chapa
 
+def _sheet_base_flange_args(espesor_mm, radio_mm, largo_mm):
+    return (_m(espesor_mm), False, _m(radio_mm), _m(largo_mm), 0.0, False, 0, 0, 1,
+            c.null_dispatch(), True, 2, 0.0001, 0.0001, 0.5, True, False, True, True)
+
+
 def sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano=0):
+    if c.inproc_enabled():
+        planos = c.ref_planes(doc)
+        lote = c.Lote()
+        lote.clearsel()
+        lote.selfeat(planos[plano].Name)
+        lote.sketch_begin()
+        for x0, y0, x1, y1 in lineas_mm:
+            lote.call("SM", "CreateLine", _m(x0), _m(y0), 0.0, _m(x1), _m(y1), 0.0)
+        lote.set("SM", "AddToDB", False)         # croquis abierto: la brida lo consume
+        i = lote.call("FM", "InsertSheetMetalBaseFlange2",
+                      *_sheet_base_flange_args(espesor_mm, radio_mm, largo_mm))
+        nombre = lote.run()[i]
+        if not nombre:
+            cierre = c.Lote()
+            cierre.sketch_end()
+            cierre.run()
+            raise RuntimeError("Brida base fallida (la API devolvio None).")
+        return c.feature_by_name(doc, nombre)
     with c.api_command():
         return _sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano)
 
@@ -332,8 +373,7 @@ def _sheet_base_flange(doc, lineas_mm, espesor_mm, radio_mm, largo_mm, plano):
     # evita c.api_command().
     c.end_sketch(sm)
     f = doc.FeatureManager.InsertSheetMetalBaseFlange2(
-        _m(espesor_mm), False, _m(radio_mm), _m(largo_mm), 0.0, False, 0, 0, 1,
-        c.null_dispatch(), True, 2, 0.0001, 0.0001, 0.5, True, False, True, True)
+        *_sheet_base_flange_args(espesor_mm, radio_mm, largo_mm))
     if f is None:
         c.close_dangling_sketch(doc)
     return _check(f, "Brida base")

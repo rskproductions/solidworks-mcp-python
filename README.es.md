@@ -21,6 +21,20 @@ tipadas son atajos encima. Un solo hilo → COM STA sin trucos.
 > si hay más, ciérralos todos (o reinicia Windows) y abre SOLIDWORKS una sola vez.
 > El servidor mitiga lo que puede (ver «SOLIDWORKS 2026 SP4» más abajo), pero no
 > evita estas caídas, que son de SOLIDWORKS.
+>
+> **Solución (28-11-2026): croquis en proceso.** La caída del croquis solo ocurre
+> cuando las llamadas llegan desde otro proceso: la misma secuencia como macro VBA
+> dentro de SOLIDWORKS no falló nunca, ni siquiera lanzada desde Python con
+> `RunMacro2`. Por eso el servidor envía cada croquis, y la operación que lo
+> consume, como un lote de órdenes a una macro intérprete,
+> `src/solidworks_mcp/runner/sw_mcp_runner.swp` (fuente: `sw_mcp_runner.bas`).
+> Con ella la batería completa pasa en SP4 (45 comprobaciones, 0 fallos). Si
+> falta el `.swp`, créalo una vez: Herramientas > Macro > Nueva, guárdala como
+> `sw_mcp_runner.swp` en esa carpeta, pega todo el `.bas` y guarda.
+> `SW_MCP_INPROC=0` vuelve al COM directo. Las lecturas (cuerpos, bbox, masas,
+> interferencias, exportar) siguen por COM directo. Tu propio código en
+> `sw_execute_script` que abra croquis con `doc.SketchManager` NO está protegido:
+> usa `c.extrude`, `fx.sketch_on_plane`/`sketch_on_face` o `c.sketch_inproc`.
 
 ## Instalación y arranque
 
@@ -151,6 +165,16 @@ docs/            notas de otros servidores MCP de SOLIDWORKS y de la documentaci
   se cierra antes de crear la operación. Las caídas bajan mucho, pero en esta
   instalación siguen apareciendo de forma intermitente. SOLIDWORKS también se ha
   caído solo, sin API, en el componente web de 3DEXPERIENCE (`SWCEFComWrapper`).
+- **Causa aislada (28-11-2026).** Pila de todas las caídas:
+  `uiModelDoc_c::conditionalBlockCmd` (gestor de bloqueo de comandos) leyendo
+  `0xFFFFFFFFFFFFFFFF`, disparado al recolocar el CommandManager. Descartados con
+  prueba: AURA, «3DEXPERIENCE for WORKS», la conexión a la plataforma, la barra
+  de estado, guardar la pieza antes del croquis y los documentos invisibles (no se
+  cae, pero `InsertSketch` no abre croquis sin ventana). Lo que lo evita: ejecutar
+  el croquis dentro de SOLIDWORKS (`runner/`, ver el aviso de arriba).
+- **Chapa: el último croquis no es la última operación.** En una pieza de chapa
+  «Chapa desplegada» va siempre al final del árbol; `FeatureByPositionReverse(0)`
+  no devuelve el croquis recién cerrado. Usa `c.last_sketch_feature(doc)`.
 - **Subprocesos desde `sw_execute_script`.** No deben heredar el stdin del
   servidor: en Windows se bloquean al arrancar mientras el servidor espera la
   siguiente petición. El servidor lo evita y `scripts/test_all.py` usa
