@@ -311,6 +311,40 @@ def runner_swp():
     return os.environ.get("SW_MCP_RUNNER") or os.path.join(RUNNER_DIR, "sw_mcp_runner.swp")
 
 
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _swp_modulo(swp):
+    """Nombre del modulo VBA dentro de un .swp, leido de su flujo PROJECT
+    ('Module=<nombre>'). SOLIDWORKS lo llama <nombre_fichero>1 al crearlo,
+    pero puede cambiar. None si no se encuentra."""
+    try:
+        with open(swp, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        return None
+    m = re.search(rb"[\r\n]Module=([^\r\n\x00]{1,255})", raw)
+    if not m:
+        return None
+    return m.group(1).decode("latin-1", "replace").strip().strip('"') or None
+
+
+def _check_swp(swp):
+    """Un .swp que no sea binario OLE2 (p.ej. texto renombrado) hace que
+    RunMacro2 abra un dialogo modal 'Cannot open' que bloquea COM sin
+    limite de tiempo. Se comprueba ANTES de llamar."""
+    try:
+        with open(swp, "rb") as fh:
+            cab = fh.read(8)
+    except OSError as e:
+        raise RuntimeError("No se puede leer la macro interprete %s: %s" % (swp, e))
+    if cab != _OLE2_MAGIC:
+        raise RuntimeError(
+            "%s no es un .swp de SOLIDWORKS (no es un fichero OLE2). Crealo con "
+            "Herramientas > Macro > Nueva y pega sw_mcp_runner.bas; un texto "
+            "renombrado a .swp bloquearia SOLIDWORKS con un dialogo." % swp)
+
+
 def inproc_enabled():
     """True si los croquis se ejecutan en proceso. SW_MCP_INPROC=0 lo
     desactiva; sin el .swp creado se usa la via directa de siempre."""
@@ -417,10 +451,11 @@ def run_lote(ops):
         fh.write("\n".join(ops) + "\n")
     if os.path.exists(salida):
         os.remove(salida)
+    _check_swp(swp)
     app = sw_app()
     wait_ready()
     stem = os.path.splitext(os.path.basename(swp))[0]
-    candidatos = [m for m in (_runner_modulo, stem + "1", stem, "Module1") if m]
+    candidatos = [m for m in (_runner_modulo, _swp_modulo(swp), stem + "1", stem, "Module1") if m]
     errores = []
     ok = False
     for mod in dict.fromkeys(candidatos):
