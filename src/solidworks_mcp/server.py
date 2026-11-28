@@ -457,7 +457,11 @@ TOOLS = [
                 "model_path": {"type": "string"},
                 "views": {"description": "'first_angle' (defecto), 'third_angle', 'none' o lista ['front','top','right','isometric'...]."},
                 "extra": {"type": "array", "items": {"type": "string"}, "description": "Vistas adicionales, p.ej. ['isometric']."},
-                "scale": {"type": "array", "items": {"type": "number"}, "description": "Escala de hoja [num, den], p.ej. [2, 1]."},
+                "scale": {"type": "array", "items": {"type": "number"}, "description": "Escala de hoja [num, den], p.ej. [2, 1]. Por defecto la mayor escala ISO 5455 que quepa."},
+                "paper": {"type": "string", "enum": ["A4", "A3", "A2", "A1", "A0"], "default": "A3",
+                          "description": "Hoja apaisada con formato ISO y cajetin del idioma de SOLIDWORKS."},
+                "layout": {"type": "boolean", "default": True,
+                           "description": "Componer: vistas estandar a la izquierda, isometrica encima del cajetin, lista arriba a la derecha."},
                 "template": {"type": "string"},
                 "view": {"type": "string", "description": "Para add_view: 'isometric', 'front'..."},
                 "at_mm": {"type": "array", "items": {"type": "number"}, "description": "Para add_view: posicion [x, y] en mm de hoja."},
@@ -835,7 +839,7 @@ def t_sw_drawing(a):
         if views == "none":
             views = None
         dw, out = D.create(path, views=views, extra=a.get("extra"), template=a.get("template"),
-                           scale=a.get("scale"))
+                           scale=a.get("scale"), paper=a.get("paper", "A3"), layout=bool(a.get("layout", True)))
         if a.get("bom"):
             out["bom"] = D.insert_bom(dw, bom_type=a.get("bom_type", "parts_only"))
         return out

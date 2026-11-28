@@ -38,7 +38,7 @@ def main():
     print("Documento activo:", doc.GetTitle if doc else "(ninguno)")
 
     if "--build" not in sys.argv:
-        if doc is not None:
+        if doc is not None and c.doc_type(doc) == 1:      # planos y ensamblajes no tienen cuerpos propios
             show("cuerpos", c.bodies_info(doc))
             show("bbox", c.overall_bbox(doc))
             show("operaciones", c.features_info(doc, 40))

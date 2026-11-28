@@ -93,13 +93,107 @@ def _set_mm(dw):
     ext.SetUserPreferenceInteger(swDetailingLinearDimPrecision, 0, 2)
 
 
-def create(model_path, views="first_angle", extra=None, template=None, scale=None, units_mm=True):
+# swDwgPaperSizes_e (apaisado) -> (codigo, ancho m, alto m, formato ISO)
+PAPERS = {"A4": (6, 0.297, 0.210, "a4 - iso.slddrt"), "A3": (8, 0.420, 0.297, "a3 - iso.slddrt"),
+          "A2": (9, 0.594, 0.420, "a2 - iso.slddrt"), "A1": (10, 0.841, 0.594, "a1 - iso.slddrt"),
+          "A0": (11, 1.189, 0.841, "a0 - iso.slddrt")}
+TEMPLATE_CUSTOM = 12                        # swDwgTemplates_e: formato de hoja indicado por ruta
+ISO_SCALES = [10, 5, 2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01]      # ISO 5455
+MARGIN, GAP = 0.015, 0.02
+TITLE_BLOCK_H = 0.075                       # el cajetin ISO ocupa ~55-60 mm abajo a la derecha
+
+
+def _arr(vals):
+    import pythoncom
+    import win32com.client as w
+    return w.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(v) for v in vals])
+
+
+def _ratio(e):
+    return (float(e), 1.0) if e >= 1 else (1.0, float(round(1 / e, 4)))
+
+
+def _sheet_format(template, paper):
+    """<ProgramData>\\SolidWorks\\SOLIDWORKS 20xx\\lang\\<idioma>\\sheetformat\\a3 - iso.slddrt"""
+    base = os.path.dirname(os.path.dirname(template))
+    lang = c.soft(c.sw_app(), "GetCurrentLanguage") or "english"
+    for lg in (lang, "english"):
+        f = os.path.join(base, "lang", lg, "sheetformat", PAPERS[paper][3])
+        if os.path.exists(f):
+            return f
+    return ""
+
+
+def _layout(dw, scale=None):
+    """Compone la hoja: vistas estandar arriba a la izquierda alineadas con la
+    frontal, isometrica con escala propia encima del cajetin y la zona de
+    arriba a la derecha libre para la lista de materiales. Mide cada vista a
+    1:1 ANTES de cambiar la escala (GetOutline / ScaleDecimal). Devuelve la
+    escala de la hoja."""
+    sheet = dw.GetCurrentSheet
+    props = list(sheet.GetProperties2)
+    W, H = props[5], props[6]
+    vs = views(dw)
+    if not vs:
+        return None
+    def medida(v):
+        o = list(v.GetOutline)
+        k = float(c.soft(v, "ScaleDecimal") or 1.0) or 1.0
+        return ((o[0] + o[2]) / 2, (o[1] + o[3]) / 2, (o[2] - o[0]) / k, (o[3] - o[1]) / k)
+    iso = [v for v in vs if "iso" in (c.soft(v, "GetOrientationName") or "").lower()]
+    estd = [v for v in vs if v not in iso]
+    med = {id(v): medida(v) for v in vs}
+    front = estd[0] if estd else None
+    if front is not None:
+        fcx, fcy, fw, fh = med[id(front)]
+        hijos = []
+        for v in estd[1:]:
+            cx, cy, wd, ht = med[id(v)]
+            hijos.append((v, wd, ht, cx - fcx, cy - fcy))
+        lat = [h for h in hijos if abs(h[3]) > abs(h[4])]
+        ver = [h for h in hijos if abs(h[4]) >= abs(h[3])]
+        ancho = fw + sum(h[1] for h in lat)
+        alto = fh + sum(h[2] for h in ver)
+        if scale is None:
+            zona_w = W * 0.58 - MARGIN - GAP * len(lat)
+            zona_h = H - 2 * MARGIN - GAP * len(ver)
+            scale = next((e for e in ISO_SCALES if ancho * e <= zona_w and alto * e <= zona_h), ISO_SCALES[-1])
+        num, den = _ratio(scale)
+        sheet.SetScale(num, den, True, False)
+        dw.ForceRebuild3(False)
+        e = num / den
+        x = MARGIN + fw * e / 2 + sum(h[1] * e + GAP for h in lat if h[3] < 0)
+        y = H - MARGIN - fh * e / 2 - sum(h[2] * e + GAP for h in ver if h[4] > 0)
+        front.Position = _arr([x, y])
+        for v, wd, ht, dx, dy in hijos:
+            if abs(dx) > abs(dy):
+                sx = 1 if dx > 0 else -1
+                v.Position = _arr([x + sx * (fw * e / 2 + GAP + wd * e / 2), y])
+            else:
+                sy = 1 if dy > 0 else -1
+                v.Position = _arr([x, y + sy * (fh * e / 2 + GAP + ht * e / 2)])
+    bw, bh = W * 0.33, H * 0.32               # caja de la isometrica, encima del cajetin
+    for v in iso:
+        _cx, _cy, wd, ht = med[id(v)]
+        e_iso = next((e for e in ISO_SCALES if wd * e <= bw and ht * e <= bh), ISO_SCALES[-1])
+        v.UseSheetScale = False
+        v.ScaleRatio = _arr(_ratio(e_iso))
+        v.Position = _arr([W - MARGIN - bw / 2, TITLE_BLOCK_H + bh / 2])
+    dw.ForceRebuild3(False)
+    return scale
+
+
+def create(model_path, views="first_angle", extra=None, template=None, scale=None, units_mm=True,
+           paper="A3", sheet_format=True, layout=True):
     """Dibujo nuevo de una pieza o ensamblaje GUARDADO.
 
-    views: 'first_angle' (ISO, Europa), 'third_angle', una lista de vistas
-           ('front', 'top', 'isometric'... o nombres del modelo) o None.
-    extra: vistas adicionales tras las estandar, p.ej. ['isometric'].
-    scale: (num, den) de la hoja, p.ej. (2, 1).
+    views:  'first_angle' (ISO, Europa), 'third_angle', una lista de vistas
+            ('front', 'top', 'isometric'... o nombres del modelo) o None.
+    extra:  vistas adicionales tras las estandar, p.ej. ['isometric'].
+    scale:  (num, den) de la hoja; None = la mayor escala ISO 5455 que quepa.
+    paper:  'A4', 'A3' (defecto), 'A2', 'A1', 'A0' apaisado; None = la plantilla tal cual.
+    sheet_format: formato ISO con cajetin del idioma de SOLIDWORKS.
+    layout: recolocar las vistas (izquierda: estandar; derecha: lista e isometrica).
     """
     model_path = os.path.abspath(model_path)
     if not os.path.exists(model_path):
@@ -109,10 +203,21 @@ def create(model_path, views="first_angle", extra=None, template=None, scale=Non
     try:
         local = view_names(model)
         tpl = template or sw.GetUserPreferenceStringValue(TPL_DRAWING)
-        dw = sw.NewDocument(tpl, 0, 0.0, 0.0)
+        if paper:
+            if paper not in PAPERS:
+                raise ValueError("paper debe ser uno de %s" % ", ".join(PAPERS))
+            code, pw, ph, _f = PAPERS[paper]
+            dw = sw.NewDocument(tpl, code, pw, ph)
+        else:
+            dw = sw.NewDocument(tpl, 0, 0.0, 0.0)
         if dw is None:
             raise RuntimeError("No se pudo crear el dibujo con la plantilla %r" % tpl)
         c.wait_ready()
+        if paper:
+            fmt = _sheet_format(tpl, paper) if sheet_format else ""
+            hoja = (list(c.soft(dw, "GetSheetNames") or []) or ["Hoja1"])[0]
+            # Firma comprobada en odomekron_plano.py (A3, primer diedro, formato ISO).
+            dw.SetupSheet5(hoja, code, TEMPLATE_CUSTOM, 1, 1, views != "third_angle", fmt, pw, ph, "", True)
         if units_mm:
             _set_mm(dw)
         creadas = []
@@ -128,17 +233,18 @@ def create(model_path, views="first_angle", extra=None, template=None, scale=Non
         lista += list(extra or [])
         for i, v in enumerate(lista):
             nombre = local.get(_std_key(v), v)
-            pos = (0.30, 0.20) if _std_key(v) == "isometric" and views in ("first_angle", "third_angle") \
-                else (0.08 + 0.11 * (i % 3), 0.20 - 0.09 * (i // 3))
+            pos = (0.08 + 0.11 * (i % 3), 0.20 - 0.09 * (i // 3))
             vw = dw.CreateDrawViewFromModelView3(model_path, nombre, pos[0], pos[1], 0)
             if vw is None:
                 raise RuntimeError("No se pudo insertar la vista %r (%s). Vistas del modelo: %s"
                                    % (v, nombre, sorted(local.values())))
             creadas.append(nombre)
-        if scale:
-            num, den = scale
-            dw.GetCurrentSheet.SetScale(float(num), float(den), True, False)
         dw.ForceRebuild3(False)
+        if layout and views in ("first_angle", "third_angle"):
+            _layout(dw, None if scale is None else scale[0] / scale[1])
+        elif scale:
+            dw.GetCurrentSheet.SetScale(float(scale[0]), float(scale[1]), True, False)
+            dw.ForceRebuild3(False)
     finally:
         if opened:
             sw.CloseDoc(model.GetTitle)
